@@ -66,7 +66,7 @@ def test_notes_from_video():
     d = next(d for d in analyse(curve(cliff=40), feats()) if d.index == 40)   # window 240-246 s
     text = " | ".join(d.notes)
     assert "LEFT" in text
-    assert "No hard cut for 30 s (3:50–4:20)" in text
+    assert "Same shot for 30 s (3:50–4:20): no cut or transition" in text
     assert "Picture almost frozen for 12 s" in text
     assert "Near-silence for 2.0 s at 4:01" in text
     assert "New section starts at 3:59" in text

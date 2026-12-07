@@ -161,10 +161,13 @@ def describe(drop: Drop, feats: Optional[VideoFeatures], curve: RetentionCurve) 
 
     s0, s1 = feats.shot_at((a + b) / 2)
     if s1 - s0 >= 8:
-        n.append(f"No hard cut for {s1 - s0:.0f} s ({fmt(s0)}–{fmt(s1)}). Slow crossfades aren't counted.")
-    cuts_in = [c for c in feats.cuts if a <= c < b]
-    if not cuts_in and s1 - s0 < 8:
-        n.append("No hard cut inside this window.")
+        n.append(f"Same shot for {s1 - s0:.0f} s ({fmt(s0)}–{fmt(s1)}): no cut or transition.")
+    changes_in = [c for c in feats.shot_changes() if a <= c < b]
+    if not changes_in and s1 - s0 < 8:
+        n.append("No cut or transition inside this window.")
+    for t, kind in feats.transitions:
+        if a - 1 <= t < b:
+            n.append(f"{kind.capitalize()} transition at {fmt(t)}.")
     run0, run1 = feats.static_run_at((a + b) / 2)
     if run1 - run0 >= 3:
         n.append(f"Picture almost frozen for {run1 - run0:.0f} s ({fmt(run0)}–{fmt(run1)}).")
@@ -187,10 +190,18 @@ def describe(drop: Drop, feats: Optional[VideoFeatures], curve: RetentionCurve) 
             if rate < 0.6 * typical:
                 n.append(f"Talking slows down: {rate:.1f} words/s vs {typical:.1f} usual.")
         # Section change just before / inside the window (list videos, chapters)
-        for c in feats.captions:
-            if a - 6 <= c.start < b and SECTION_RE.search(c.text):
-                n.append(f"New section starts at {fmt(c.start)}: “{c.text.strip()}”.")
-                break
+        caps = feats.captions
+        for k, c in enumerate(caps):
+            if c.end < a - 6 or c.start >= b:
+                continue
+            joined = " ".join(x.text for x in caps[k:k + 2])   # a phrase break can split "number | five"
+            m = SECTION_RE.search(joined)
+            if m and m.start() < len(c.text):
+                t = c.time_of(m.start())
+                if a - 6 <= t < b:
+                    words = joined[m.start():].split()
+                    n.append(f"New section starts at {fmt(t)}: “{' '.join(words[:5])}…”.")
+                    break
     return drop
 
 

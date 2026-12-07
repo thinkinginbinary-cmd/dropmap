@@ -11,3 +11,5 @@ token.json
 *.edl
 *.report.html
 *.pkl
+dist/
+build/

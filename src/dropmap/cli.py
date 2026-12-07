@@ -1,6 +1,9 @@
 """Command line entry point.
 
     dropmap studio EXPORT.zip --duration 11:20 [--out retention.json]
+    dropmap screenshot chart.png --top 120 --duration 11:20    (when all you have is an image)
+    dropmap captions VIDEO_ID_or_URL [--out words.json]        (YouTube's own word timings)
+    dropmap captions --transcribe video.mp4 [--model base]     (Whisper, for unpublished edits)
     dropmap fetch VIDEO_ID [--out retention.json] [--csv retention.csv]
     dropmap show retention.json [--top 10]
     dropmap analyze retention.json [--video file.mp4] [--captions subs.srt] [--html report.html] [--edl markers.edl]
@@ -54,6 +57,35 @@ def cmd_studio(args: argparse.Namespace) -> int:
     print(f"Precision: each point covers ~{curve.window_s:.1f} s of video.")
     if curve.segments:
         print("Audience segments: " + ", ".join(curve.segments))
+    return 0
+
+
+def cmd_screenshot(args: argparse.Namespace) -> int:
+    from dropmap.ingest.screenshot import load_screenshot
+    from dropmap.ingest.studio_csv import parse_duration
+
+    curve = load_screenshot(args.image, args.top, parse_duration(args.duration), video_id=args.video_id or "")
+    out = Path(args.out or Path(args.image).with_suffix(".retention.json"))
+    curve.save_json(out)
+    print(f"Traced 100 points -> {out}")
+    print("Traced from an image: about +/-1% per point on a full-size chart; no leave/skip data.")
+    return 0
+
+
+def cmd_captions(args: argparse.Namespace) -> int:
+    from dropmap.captions import from_youtube, transcribe
+
+    if args.transcribe:
+        out = Path(args.out or Path(args.source).with_suffix(".words.json"))
+        print(f"Transcribing with Whisper '{args.model}' (first run downloads the model)...")
+        transcribe(args.source, out, model=args.model, language=args.lang)
+    else:
+        vid = args.source.rstrip("/").split("v=")[-1].split("/")[-1][:11]
+        out = Path(args.out or f"{vid}.words.json")
+        from_youtube(args.source, out, lang=args.lang or "en")
+    import json
+    n = len(json.loads(out.read_text())["words"])
+    print(f"Saved {n} timed words -> {out}")
     return 0
 
 
@@ -143,6 +175,23 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--out", help="Output JSON path")
     st.add_argument("--csv", help="Also write a CSV")
     st.set_defaults(func=cmd_studio)
+
+    sc = sub.add_parser("screenshot", help="Trace a retention curve from a Studio screenshot")
+    sc.add_argument("image")
+    sc.add_argument("--top", type=float, required=True,
+                    help="Label of the TOP gridline in the image, e.g. 120 for '120%%'")
+    sc.add_argument("--duration", required=True, help="Video length, e.g. 11:20")
+    sc.add_argument("--video-id")
+    sc.add_argument("--out")
+    sc.set_defaults(func=cmd_screenshot)
+
+    cp = sub.add_parser("captions", help="Get word-timed captions: from YouTube, or by transcribing a file")
+    cp.add_argument("source", help="YouTube video ID/URL, or a video file with --transcribe")
+    cp.add_argument("--transcribe", action="store_true", help="Transcribe a local file with Whisper")
+    cp.add_argument("--model", default="base", help="Whisper model: tiny, base, small, medium (default base)")
+    cp.add_argument("--lang", help="Caption / speech language code, e.g. en")
+    cp.add_argument("--out", help="Output .json path")
+    cp.set_defaults(func=cmd_captions)
 
     s = sub.add_parser("show", help="Print the biggest falls in a saved curve")
     s.add_argument("path")

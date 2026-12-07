@@ -3,7 +3,7 @@
 Line up a YouTube retention curve with the video itself, and see the frames
 and words behind every drop.
 
-![dropmap report on a real 7.7M-view video](docs/report-screenshot.png)
+![dropmap report on a real 7.7M-view video](https://raw.githubusercontent.com/thinkinginbinary-cmd/dropmap/main/docs/report-screenshot.png)
 
 *A real report: "Top 10 Dog Breeds That Don't Shed" on the Amazing Dogs channel
 (shared with the channel's permission). Viewers jump straight to #1, watch it
@@ -35,16 +35,16 @@ and leave; earlier breeds get skipped rather than abandoned.*
 |---|---|
 | `ingest/studio_csv` — Studio Advanced mode export (works with Manager access) | ✅ done |
 | `ingest/youtube_api` — retention from the Analytics API (channel Owner only) | ✅ done |
-| `features`: cuts (PySceneDetect), motion, silence, captions | ✅ done |
+| `ingest/screenshot`: trace the curve from a Studio screenshot | ✅ done |
+| `captions`: YouTube's own word timings, or Whisper on a file | ✅ done |
+| `features`: hard cuts, crossfades / blur / dip transitions, motion, silence | ✅ done |
 | `detect`: expected-fall baseline, exit spikes, LEFT / SKIPPED / jump-and-leave | ✅ done |
 | `report`: HTML with frame strips + EDL markers for Resolve / Premiere | ✅ done |
-| auto-transcribe when there are no captions (faster-whisper) | planned |
 | channel rules: learn what loses viewers across many videos | planned |
-| `ingest/screenshot`: trace the graph from an image (last resort) | planned |
 
 ## Example
 
-[`docs/example/`](docs/example) has the full real run behind the screenshot:
+[`docs/example/`](https://github.com/thinkinginbinary-cmd/dropmap/tree/main/docs/example) has the full real run behind the screenshot:
 
 | File | What it is |
 |---|---|
@@ -111,7 +111,50 @@ with no hard cut, a frozen picture, low motion, near-silence, no speech, slow
 talking, and a new section starting (e.g. "number five ..." in list videos).
 These point at likely causes. They don't prove them.
 
-Runs on a normal laptop: an 11-minute 720p video takes about a minute and a half.
+Runs on a normal laptop: an 11-minute 720p video takes about 75 seconds.
+
+## Captions: free word timings from YouTube
+
+```bash
+pip install "dropmap[youtube]"
+dropmap captions VIDEO_ID            # -> VIDEO_ID.words.json
+dropmap analyze retention.json --video my.mp4 --captions VIDEO_ID.words.json
+```
+
+Nearly every public video already has YouTube auto-captions, and YouTube
+stores a timestamp for **every word**. dropmap downloads those with yt-dlp:
+no GPU, no model, a couple of seconds. That's more precise than most
+transcription setups, for free.
+
+For an edit that isn't uploaded yet, transcribe the file with Whisper:
+
+```bash
+pip install "dropmap[whisper]"
+dropmap captions --transcribe my-edit.mp4 --model base   # base runs on a normal laptop CPU
+```
+
+## Screenshot input (when all you have is an image)
+
+```bash
+dropmap screenshot chart.png --top 120 --duration 11:20
+```
+
+For agencies that only get screenshots from clients, or the Studio phone app.
+`--top` is the label of the highest gridline in the image (e.g. `120` for
+"120%"); dropmap finds the curve by colour and the gridlines by their even
+spacing, without OCR. Tested against a real export: on average within
+**0.7 percentage points** per window, for both the full-size Advanced-mode
+chart and the small Engagement-tab card. If the image shows several charts,
+crop it to the retention chart. Screenshots have no started/stopped data, so
+drops come out as UNCLEAR instead of LEFT or SKIPPED.
+
+## Transitions, not just cuts
+
+Hard-cut detectors miss soft transitions, so a stretch with a crossfade
+looks like one long shot. dropmap also finds **crossfades** (the middle frame
+is a mix of the shots either side), **blur / whip / zoom transitions** (the
+middle frame is much softer) and **dips to black or white**. On the example
+video it found 18; all 18 were real when checked by eye.
 
 ## API route (channel Owner only)
 
@@ -170,3 +213,9 @@ pytest
 ## License
 
 MIT
+
+## Releasing (maintainers)
+
+Tests run on every push (GitHub Actions). To publish a version to PyPI, bump
+`version` in `pyproject.toml` and push a tag like `v0.4.0`; the `release`
+workflow builds and uploads it with PyPI trusted publishing (no token stored).

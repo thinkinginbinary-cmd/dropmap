@@ -30,6 +30,18 @@ class Caption:
     start: float
     end: float
     text: str
+    words: list = field(default_factory=list)   # [(start, word), ...] when word timings exist
+
+    def time_of(self, char_index: int) -> float:
+        """Start time of the word at a character position in ``text``."""
+        if not self.words:
+            return self.start
+        pos = 0
+        for t, w in self.words:
+            if char_index < pos + len(w) + 1:
+                return t
+            pos += len(w) + 1
+        return self.words[-1][0]
 
 
 @dataclass
@@ -40,6 +52,10 @@ class VideoFeatures:
     loudness_db: np.ndarray              # RMS in dBFS per sample
     cuts: list[float] = field(default_factory=list)
     captions: list[Caption] = field(default_factory=list)
+    transitions: list[tuple[float, str]] = field(default_factory=list)   # soft shot changes
+
+    def shot_changes(self) -> list[float]:
+        return sorted(self.cuts + [t for t, _ in self.transitions])
 
     # ---- queries used by the notes ---------------------------------------
     def _idx(self, t: float) -> int:
@@ -47,7 +63,7 @@ class VideoFeatures:
 
     def shot_at(self, t: float) -> tuple[float, float]:
         """(start, end) of the shot containing time t."""
-        edges = [0.0] + self.cuts + [self.duration_s]
+        edges = [0.0] + self.shot_changes() + [self.duration_s]
         for a, b in zip(edges, edges[1:]):
             if a <= t < b:
                 return a, b
@@ -99,13 +115,70 @@ def probe_duration(video: str | Path) -> float:
     return float(json.loads(out.stdout)["format"]["duration"])
 
 
-def visual_change(video: str | Path, fps: float = 4.0) -> np.ndarray:
+def tiny_frames(video: str | Path, fps: float = 4.0) -> np.ndarray:
+    """Decode the whole video as tiny grey frames (64x36): cheap, enough to see shots."""
     cmd = ["ffmpeg", "-v", "error", "-i", str(video), "-vf",
            f"fps={fps},scale={W}:{H}:flags=area,format=gray", "-f", "rawvideo", "-"]
     raw = subprocess.run(cmd, capture_output=True, check=True).stdout
-    frames = np.frombuffer(raw, np.uint8).reshape(-1, H, W).astype(np.float32)
+    return np.frombuffer(raw, np.uint8).reshape(-1, H, W).astype(np.float32)
+
+
+def change_from_frames(frames: np.ndarray) -> np.ndarray:
     diff = np.abs(np.diff(frames, axis=0)).mean(axis=(1, 2))
     return np.concatenate([[diff[0] if len(diff) else 0.0], diff])
+
+
+def visual_change(video: str | Path, fps: float = 4.0) -> np.ndarray:
+    return change_from_frames(tiny_frames(video, fps))
+
+
+def soft_transitions(frames: np.ndarray, fps: float, cuts: list[float], k: int = 3,
+                     min_diff: float = 30.0) -> list[tuple[float, str]]:
+    """Find shot changes that are NOT hard cuts: crossfades, blur/whip/zoom
+    transitions and dips to black or white. Hard-cut detectors miss these
+    because the frames change gradually.
+
+    Test at each moment t, with the frames k samples before (A) and after (B):
+      - A and B must be clearly different shots, with no hard cut between them;
+      - crossfade: the frame at t is well explained as a mix a*A + (1-a)*B;
+      - blur:      the frame at t is much less sharp than A and B;
+      - dip:       the frame at t is much darker (or brighter) than A and B.
+    Returns [(time_s, "crossfade" | "blur" | "dip"), ...].
+    """
+    n = len(frames)
+    sharp = (np.abs(np.diff(frames, axis=2)).mean(axis=(1, 2)) +
+             np.abs(np.diff(frames, axis=1)).mean(axis=(1, 2)))
+    bright = frames.mean(axis=(1, 2))
+    cut_idx = np.array([c * fps for c in cuts])
+    hits = []
+    for i in range(k, n - k):
+        A, B, X = frames[i - k], frames[i + k], frames[i]
+        d = A - B
+        if np.abs(d).mean() < min_diff:
+            continue
+        if len(cut_idx) and np.any((cut_idx > i - k - 0.5) & (cut_idx < i + k + 0.5)):
+            continue
+        a = float(((X - B) * d).sum() / max(float((d * d).sum()), 1e-6))
+        r = np.abs(X - (a * A + (1 - a) * B)).mean()
+        near = min(np.abs(X - A).mean(), np.abs(X - B).mean())
+        kind = None
+        if 0.2 <= a <= 0.8 and r < 0.5 * near:
+            kind = "crossfade"
+        elif bright[i] < 0.5 * min(bright[i - k], bright[i + k]) or \
+                bright[i] > 1.6 * max(bright[i - k], bright[i + k]) + 1:
+            kind = "dip"          # checked before blur: a dark frame also looks soft
+        elif sharp[i] < 0.55 * min(sharp[i - k], sharp[i + k]):
+            kind = "blur"
+        if kind:
+            hits.append((i, kind, r / max(near, 1e-6)))
+    out, grp = [], []
+    for h in hits + [(10 ** 9, "", 0.0)]:
+        if grp and h[0] - grp[-1][0] > k:
+            best = min(grp, key=lambda g: g[2]) if grp[0][1] == "crossfade" else grp[len(grp) // 2]
+            out.append((round(best[0] / fps, 2), best[1]))
+            grp = []
+        grp.append(h)
+    return out
 
 
 def detect_cuts(change: np.ndarray, fps: float, k: float = 6.0, floor: float = 12.0,
@@ -170,12 +243,17 @@ def _ts(s: str) -> float:
 
 
 def load_captions(path: str | Path, duration_s: Optional[float] = None) -> list[Caption]:
-    """Read .srt / .vtt / .tsv (start<TAB>text) / TubeAlfred-style .json."""
+    """Read .srt / .vtt / .tsv (start<TAB>text) / YouTube .json3 / dropmap or TubeAlfred .json."""
     path = Path(path)
     text = path.read_text(encoding="utf-8-sig")
     caps: list[Caption] = []
+    if path.suffix == ".json3":
+        from dropmap.captions import parse_json3
+        return words_to_phrases(parse_json3(json.loads(text)))
     if path.suffix == ".json":
         data = json.loads(text)
+        if isinstance(data, dict) and "words" in data:       # dropmap captions output
+            return words_to_phrases(data["words"])
         items = data.get("transcript") or data.get("data", {}).get("transcript") or data
         for it in items:
             caps.append(Caption(float(it["start_ms"]) / 1000, float(it["end_ms"]) / 1000, it["text"]))
@@ -197,16 +275,38 @@ def load_captions(path: str | Path, duration_s: Optional[float] = None) -> list[
     return caps
 
 
+def words_to_phrases(words: list[dict], max_len: float = 3.0, max_gap: float = 0.6) -> list[Caption]:
+    """Group word timings into short phrases (keeps ~word-level precision while
+    letting phrase checks like 'number five' still match)."""
+    caps: list[Caption] = []
+    cur: list[dict] = []
+    for w in sorted(words, key=lambda w: w["start"]):
+        if cur and (w["start"] - cur[-1]["end"] > max_gap or w["end"] - cur[0]["start"] > max_len):
+            caps.append(_phrase(cur))
+            cur = []
+        cur.append(w)
+    if cur:
+        caps.append(_phrase(cur))
+    return caps
+
+
+def _phrase(ws: list[dict]) -> Caption:
+    return Caption(ws[0]["start"], ws[-1]["end"], " ".join(x["text"] for x in ws),
+                   words=[(x["start"], x["text"]) for x in ws])
+
+
 def extract(video: str | Path, captions: Optional[str | Path] = None, fps: float = 4.0) -> VideoFeatures:
     dur = probe_duration(video)
-    ch = visual_change(video, fps)
+    frames = tiny_frames(video, fps)
+    ch = change_from_frames(frames)
     ld = loudness(video, fps)
     n = min(len(ch), len(ld))
     ch, ld = ch[:n], ld[:n]
+    cuts = detect_cuts_scenedetect(video) or detect_cuts(ch, fps)
     return VideoFeatures(
-        duration_s=dur, fps=fps, change=ch, loudness_db=ld,
-        cuts=detect_cuts_scenedetect(video) or detect_cuts(ch, fps),
+        duration_s=dur, fps=fps, change=ch, loudness_db=ld, cuts=cuts,
         captions=load_captions(captions, dur) if captions else [],
+        transitions=soft_transitions(frames, fps, cuts),
     )
 
 
