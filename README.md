@@ -61,11 +61,15 @@ dropmap show docs/example/retention.json
 dropmap analyze docs/example/retention.json --html my-report.html
 ```
 
-## Setup
+## Install
 
 ```bash
-pip install -e ".[dev]"
+pip install git+https://github.com/thinkinginbinary-cmd/dropmap
 ```
+
+Needs Python 3.10+ and [ffmpeg](https://ffmpeg.org/download.html) on your PATH
+(only for the video analysis). To work on the code: clone the repo, then
+`pip install -e ".[dev]"` and `pytest`.
 
 ## Quick start: Studio export (no API, works for managers and editors)
 
