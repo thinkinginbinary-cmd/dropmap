@@ -3,6 +3,12 @@
 Line up a YouTube retention curve with the video itself, and see the frames
 and words behind every drop.
 
+![dropmap report on a real 7.7M-view video](docs/report-screenshot.png)
+
+*A real report: "Top 10 Dog Breeds That Don't Shed" on the Amazing Dogs channel
+(shared with the channel's permission). Viewers jump straight to #1, watch it
+and leave; earlier breeds get skipped rather than abandoned.*
+
 ```
 0:36 – 0:42   fall 0.080   exit 9.0%   → viewers LEFT here
 2:12 – 2:18   fall 0.050   exit 0.4%   entry later 6.1%  → viewers SKIPPED this part
@@ -35,6 +41,25 @@ and words behind every drop.
 | auto-transcribe when there are no captions (faster-whisper) | planned |
 | channel rules: learn what loses viewers across many videos | planned |
 | `ingest/screenshot`: trace the graph from an image (last resort) | planned |
+
+## Example
+
+[`docs/example/`](docs/example) has the full real run behind the screenshot:
+
+| File | What it is |
+|---|---|
+| `report.html` | the full report (download it and open it in a browser) |
+| `retention.json` | the curve dropmap read from the Studio export |
+| `captions.tsv` | the timestamped captions used |
+| `markers.edl` | the drops as timeline markers |
+
+Try the analysis without any video or setup:
+
+```bash
+pip install -e .
+dropmap show docs/example/retention.json
+dropmap analyze docs/example/retention.json --html my-report.html
+```
 
 ## Setup
 
